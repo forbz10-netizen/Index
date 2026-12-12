@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Gold Scout">
+<meta name="theme-color" content="#0f1218">
+<title>Gold Scout</title>
+<style>
+:root{--bg:#0f1218;--card:#1a1f29;--line:#2b3240;--text:#f1f3f7;--dim:#9aa4b5;--buy:#43d17a;--sell:#ffb340;--wait:#8fa3c4;--acc:#6ea8ff}
+:root.light{--bg:#f3f4f7;--card:#fff;--line:#d9dde5;--text:#151922;--dim:#5b6476;--buy:#12803f;--sell:#a85b00;--wait:#4b5d7d;--acc:#1f5fd0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.45 system-ui,-apple-system,sans-serif;padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+header,main,footer{max-width:640px;margin:auto;padding:12px 14px}
+header{display:flex;gap:8px;align-items:center;padding-top:calc(12px + env(safe-area-inset-top))}
+h1{font-size:21px;margin:0;flex:1}h2{font-size:18px;margin:22px 0 8px}
+button,select,input{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;min-height:44px}
+button{cursor:pointer}button.on{border-color:var(--acc);color:var(--acc);font-weight:700}
+input[type=search]{width:100%}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.item{display:flex;gap:10px;align-items:center;width:100%;text-align:left;margin-bottom:8px}
+.item img{width:40px;height:40px;border-radius:8px;background:var(--line);flex:none}
+.item .n{flex:1;min-width:0;overflow-wrap:anywhere}.item small,.dim{color:var(--dim);font-size:14px}
+.item .r{text-align:right;white-space:nowrap}
+.tag{display:inline-block;border-radius:8px;padding:2px 9px;font-weight:800;font-size:14px;border:2px solid currentColor}
+.BUY{color:var(--buy)}.SELL{color:var(--sell)}.WAIT,.NEW{color:var(--wait)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:10px 0}
+.big{font-size:30px;font-weight:800}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grid .card{margin:0}
+svg{width:100%;height:auto;display:block}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;border-radius:0;min-height:62px;font-size:14px}
+a{color:var(--acc)}
+</style>
+</head>
+<body>
+<header><h1>💰 Gold Scout</h1>
+<select id="faction" aria-label="Faction"><option value="alliance">Alliance</option><option value="horde">Horde</option><option value="neutral">Blackwater</option></select>
+<button id="theme" aria-label="Light or dark">🌓</button></header>
+<main><div id="status" class="dim" role="status"></div><div id="view"></div></main>
+<footer class="dim">EU PvP · <a href="https://umbralmarket.com/forever" target="_blank" rel="noopener">Data by Umbral Market</a>. Signals are guides from past prices, not promises.</footer>
+<nav id="nav"></nav>
+<script>
+"use strict";
+const API="https://umbralmarket.com/api/forever/v1";
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){alert("This browser would not save. Turn off private browsing.")}};
+let lists=load("gs.lists",{Consumables:[],Gear:[],Materials:[]});
+let faction=load("gs.faction","alliance"),tab="home",items=[],byKey=new Map,sets=null,updated=0,open=null,period="7d",query="",shown=40,listName=Object.keys(lists)[0],seq=0;
+const cache=new Map;
+async function get(path,ttl=3e5){
+  const c=cache.get(path);if(c&&Date.now()-c.t<ttl)return c.v;
+  const r=await fetch(API+path);
+  if(!r.ok)throw new Error(r.status===429?"Too many requests. Wait a minute.":"Price server error "+r.status);
+  const v=await r.json();cache.set(path,{t:Date.now(),v});return v;
+}
+const money=c=>{if(c==null)return "–";c=Math.round(c);const g=Math.floor(c/1e4),s=Math.floor(c%1e4/100),k=c%100;return g?`${g.toLocaleString("en-GB")}g ${s}s`:s?`${s}s ${k}c`:`${k}c`};
+const median=a=>{a=a.filter(x=>x>0).sort((x,y)=>x-y);if(!a.length)return null;const m=a.length>>1;return a.length%2?a[m]:(a[m-1]+a[m])/2};
+const icon=i=>i.icon&&/^[\w-]+$/.test(i.icon)?`<img loading="lazy" alt="" src="https://wow.zamimg.com/images/wow/icons/large/${i.icon}.jpg">`:`<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`;
+const key=i=>String(i.bkey||i.id);
+const cut=()=>faction==="neutral"?.15:.05;
+
+async function refresh(){
+  const n=++seq,f=faction;
+  $("#status").textContent="Getting latest prices…";
+  try{
+    const h=await get("/houses?region=eu",6e4);
+    const d=await get(`/items?region=eu&set=A&faction=${f}`);
+    if(n!==seq)return;
+    sets=h.sets;updated=h.scanned||h.updated||0;
+    items=d.rows.map(r=>Object.fromEntries(d.fields.map((k,j)=>[k,r[j]])));
+    byKey=new Map(items.map(i=>[key(i),i]));
+    status();render();
+  }catch(e){
+    if(n!==seq)return;
+    $("#status").innerHTML=`⚠️ Could not get prices. ${esc(e.message)} <button data-retry>Try again</button>`;
+  }
+}
+function status(){
+  if(!updated){$("#status").textContent="";return}
+  const m=Math.max(0,Math.round((Date.now()/1000-updated)/60));
+  $("#status").textContent=(m>180?"⚠️ Old prices: ":"Prices ")+(m<60?`${m} min old`:`${Math.round(m/60)} hours old`);
+}
+async function history(i,p){
+  const set=sets.find(s=>s.set==="A"),house=set&&set.houses&&set.houses[faction];
+  if(house==null)throw new Error("No PvP auction house found");
+  const id=typeof house==="object"?house.id??house.house:house;
+  const d=await get(`/history/${i.id}?region=eu&house=${id}&period=${p}${i.bkey?"&bkey="+encodeURIComponent(i.bkey):""}`);
+  return d.points.map(r=>Object.fromEntries(d.fields.map((k,j)=>[k,r[j]])));
+}
+/* Verdict: today's market value against the middle of past days (today excluded). */
+function judge(i,days){
+  const today=Math.floor(Date.now()/86400000);
+  const past=days.filter(p=>Math.floor(p.ts/86400)<today);
+  const usual=median(past.map(p=>p.mkt));
+  if(!usual||past.length<3||!i.mkt)return{v:"NEW",usual,why:"Not enough history yet to judge."};
+  const r=i.mkt/usual,pc=Math.round(Math.abs(r-1)*100);
+  if(r<=.85)return{v:"BUY",usual,pc,why:`${pc}% cheaper than usual.`};
+  if(r>=1.15)return{v:"SELL",usual,pc,why:`${pc}% dearer than usual.`};
+  return{v:"WAIT",usual,pc,why:"About the usual price."};
+}
+const words={BUY:"🟢 BUY",SELL:"🟠 SELL",WAIT:"⏸ WAIT",NEW:"❔ TOO NEW"};
+const row=(i,sub="",right="")=>`<button class="item" data-open="${esc(key(i))}">${icon(i)}<span class="n">${esc(i.name)}<br><small>${sub||`${i.qty??0} for sale`}</small></span><span class="r">${money(i.minp)}<br>${right}</span></button>`;
+
+function deals(){
+  return items.filter(i=>i.minp>0&&i.mkt>0&&i.n>=5&&i.minp<=i.mkt*.7)
+   .map(i=>({i,gain:i.mkt*(1-cut())-i.minp})).filter(d=>d.gain>=1000).sort((a,b)=>b.gain-a.gain);
+}
+const dealRows=a=>a.map(d=>row(d.i,`Usually near ${money(d.i.mkt)}`,`<small class="BUY">could make ${money(d.gain)}</small>`)).join("");
+const saved=()=>[...new Set(Object.values(lists).flat().map(e=>e.k))];
+
+async function signals(keys,target){
+  const out=[];
+  for(const k of keys){
+    const i=byKey.get(k);if(!i)continue;
+    let j;try{j=judge(i,await history(i,"30d"))}catch(e){j={v:"NEW",why:"History did not load."}}
+    const e=Object.values(lists).flat().find(x=>x.k===k)||{};
+    if(e.buy&&i.minp>0&&i.minp<=e.buy)j={...j,v:"BUY",why:"At or below your buy price."};
+    else if(e.sell&&i.minp>=e.sell)j={...j,v:"SELL",why:"At or above your sell price."};
+    out.push({i,j});
+    if(!target.isConnected)return;
+    target.innerHTML=out.slice().sort((a,b)=>"BSWN".indexOf(a.j.v[0])-"BSWN".indexOf(b.j.v[0]))
+      .map(o=>row(o.i,esc(o.j.why),`<span class="tag ${o.j.v}">${words[o.j.v]}</span>`)).join("");
+  }
+  if(!out.length&&target.isConnected)target.innerHTML=`<div class="card">Your saved items are not for sale right now.</div>`;
+}
+
+function render(){
+  $("#nav").innerHTML=[["home","🏠<br>Today"],["search","🔍<br>Find"],["deals","🏷️<br>Deals"],["lists","⭐<br>My lists"]]
+    .map(([t,l])=>`<button data-tab="${t}" class="${!open&&tab===t?"on":""}">${l}</button>`).join("");
+  const v=$("#view");
+  if(!items.length){v.innerHTML="";return}
+  if(open)return detail(v);
+  if(tab==="home"){
+    const k=saved();
+    v.innerHTML=`<h2>My items</h2><div id="sig">${k.length?"Checking…":`<div class="card">Tap <b>🔍 Find</b>, pick an item, then <b>⭐ Save</b>. It will show here with BUY, SELL or WAIT.</div>`}</div><h2>Top deals now</h2>${dealRows(deals().slice(0,5))||'<div class="card">No big deals right now.</div>'}`;
+    if(k.length)signals(k,$("#sig"));
+  }else if(tab==="search"){
+    v.innerHTML=`<h2>Find an item</h2><input type="search" id="q" placeholder="Type a name, like potion" value="${esc(query)}"><div id="res"></div>`;
+    results();
+  }else if(tab==="deals"){
+    const d=deals();
+    v.innerHTML=`<h2>Deals</h2><p class="dim">The cheapest one is at least 30% under market value. "Could make" assumes it resells at that value, after a ${cut()*100}% auction cut. Deposits not counted. It may already be sold.</p>${dealRows(d.slice(0,shown))||'<div class="card">No big deals right now.</div>'}${d.length>shown?'<button data-more>Show more</button>':""}`;
+  }else{
+    if(!lists[listName])listName=Object.keys(lists)[0];
+    const a=lists[listName]||[];
+    v.innerHTML=`<div class="row">${Object.keys(lists).map(n=>`<button data-list="${esc(n)}" class="${n===listName?"on":""}">${esc(n)}</button>`).join("")}<button data-newlist>＋ New list</button></div><div id="sig">${a.length?"Checking…":'<div class="card">This list is empty.</div>'}</div><h2>Keep your lists safe</h2><div class="row"><button data-export>Copy backup</button><button data-import>Restore backup</button></div>`;
+    if(a.length)signals(a.map(e=>e.k),$("#sig"));
+  }
+}
+function results(){
+  const q=query.trim().toLowerCase(),el=$("#res");
+  if(q.length<2){el.innerHTML='<p class="dim">Type at least 2 letters.</p>';return}
+  const a=items.filter(i=>i.name.toLowerCase().includes(q)).sort((x,y)=>(y.qty||0)-(x.qty||0));
+  el.innerHTML=`<p class="dim">${a.length} found</p>`+a.slice(0,shown).map(i=>row(i)).join("")+(a.length>shown?'<button data-more>Show more</button>':"");
+}
+function chart(p){
+  const a=p.filter(x=>x.mkt>0);
+  if(a.length<2)return '<p class="dim">Not enough history to draw yet.</p>';
+  const t0=a[0].ts,t1=a[a.length-1].ts,ys=a.map(x=>x.mkt),lo=Math.min(...ys),hi=Math.max(...ys);
+  const pts=a.map(x=>`${(8+304*(x.ts-t0)/(t1-t0||1)).toFixed(1)},${(hi===lo?70:130-120*(x.mkt-lo)/(hi-lo)).toFixed(1)}`).join(" ");
+  const d=t=>new Date(t*1000).toLocaleDateString("en-GB",{day:"numeric",month:"short"});
+  return `<div class="dim">Highest ${money(hi)}</div><svg viewBox="0 0 320 140" role="img" aria-label="Price history"><polyline points="${pts}" fill="none" stroke="var(--acc)" stroke-width="3" stroke-linejoin="round"/></svg><div class="dim">Lowest ${money(lo)} · ${d(t0)} to ${d(t1)}</div>`;
+}
+function bestHours(p){
+  const h={};p.forEach(x=>{if(x.mkt>0)(h[new Date(x.ts*1000).getHours()]??=[]).push(x.mkt)});
+  const a=Object.entries(h).filter(e=>e[1].length>=3).map(([k,v])=>[+k,median(v)]).sort((x,y)=>x[1]-y[1]);
+  if(a.length<12||a[0][1]===a[a.length-1][1])return "";
+  const f=n=>String(n).padStart(2,"0")+":00";
+  return `<div class="card"><b>Best time of day</b> (last 7 days)<br><span class="BUY">Cheapest to buy around ${f(a[0][0])}</span><br><span class="SELL">Best to sell around ${f(a[a.length-1][0])}</span></div>`;
+}
+async function detail(v){
+  const k=open,i=byKey.get(k),p=period,f=faction;
+  if(!i){v.innerHTML='<button data-back>← Back</button><div class="card">Not for sale on this auction house right now.</div>';return}
+  v.innerHTML=`<button data-back>← Back</button><div class="card">Loading ${esc(i.name)}…</div>`;
+  try{
+    const [month,week,sel]=await Promise.all([history(i,"30d"),history(i,"7d"),history(i,p)]);
+    if(open!==k||p!==period||f!==faction)return;
+    const j=judge(i,month),where=Object.keys(lists).filter(n=>lists[n].some(e=>e.k===k));
+    const e=Object.values(lists).flat().find(x=>x.k===k);
+    v.innerHTML=`<button data-back>← Back</button><div class="row item">${icon(i)}<b class="n">${esc(i.name)}</b></div>
+<div class="card"><div class="big ${j.v}">${words[j.v]}</div>${esc(j.why)}</div>
+<div class="grid"><div class="card"><small class="dim">Cheapest now</small><br><b>${money(i.minp)}</b></div><div class="card"><small class="dim">Usual price</small><br><b>${money(j.usual)}</b></div><div class="card"><small class="dim">Market value now</small><br><b>${money(i.mkt)}</b></div><div class="card"><small class="dim">For sale</small><br><b>${i.qty??0}</b></div></div>
+<div class="row">${["24h","7d","30d","all"].map(x=>`<button data-period="${x}" class="${x===p?"on":""}">${x==="all"?"All":x}</button>`).join("")}</div><div class="card">${chart(sel)}</div>${bestHours(week)}
+<h2>⭐ Save</h2><div class="row">${Object.keys(lists).map(n=>`<button data-save="${esc(n)}" class="${where.includes(n)?"on":""}">${where.includes(n)?"✓ ":""}${esc(n)}</button>`).join("")}</div>
+${e?`<div class="card">My own alerts, in gold (optional)<div class="row"><label>Buy at or below<br><input id="tb" inputmode="decimal" value="${e.buy?e.buy/1e4:""}"></label><label>Sell at or above<br><input id="ts" inputmode="decimal" value="${e.sell?e.sell/1e4:""}"></label></div><button data-targets>Save my prices</button><p class="dim">These show when you open the app. It cannot send notifications.</p></div>`:""}`;
+  }catch(err){
+    if(open===k)v.innerHTML=`<button data-back>← Back</button><div class="card">⚠️ ${esc(err.message)}</div>`;
+  }
+}
+document.addEventListener("click",ev=>{
+  const b=ev.target.closest("button");if(!b)return;const d=b.dataset;
+  if("retry"in d)return refresh();
+  if(d.tab){tab=d.tab;open=null;shown=40}
+  else if(d.open!==undefined){open=d.open;period="7d";scrollTo(0,0)}
+  else if("back"in d)open=null;
+  else if(d.period)period=d.period;
+  else if("more"in d)shown+=40;
+  else if(d.list!==undefined)listName=d.list;
+  else if("newlist"in d){const n=(prompt("Name of the new list?")||"").trim().slice(0,30);if(!n)return;if(!Object.hasOwn(lists,n)&&n!=="__proto__")lists[n]=[];listName=n;save("gs.lists",lists)}
+  else if(d.save!==undefined){const a=lists[d.save],x=a.findIndex(e=>e.k===open),old=Object.values(lists).flat().find(e=>e.k===open);if(x<0)a.push({...old,k:open});else a.splice(x,1);save("gs.lists",lists)}
+  else if("targets"in d){const g=s=>Math.round(parseFloat($(s).value.replace(",","."))*1e4)||0,buy=g("#tb"),sell=g("#ts");Object.values(lists).flat().forEach(e=>{if(e.k===open){e.buy=buy;e.sell=sell}});save("gs.lists",lists)}
+  else if("export"in d){const t=JSON.stringify(lists);(navigator.clipboard?navigator.clipboard.writeText(t).then(()=>alert("Copied. Paste it into your notes.")):Promise.reject()).catch(()=>prompt("Copy this:",t));return}
+  else if("import"in d){const t=prompt("Paste your backup here");if(!t)return;try{const o=JSON.parse(t);if(!o||Array.isArray(o)||!Object.values(o).length||!Object.values(o).every(a=>Array.isArray(a)&&a.every(e=>e&&typeof e.k==="string")))throw 0;lists=o;save("gs.lists",lists)}catch(e){return alert("That backup did not work.")}}
+  else return;
+  render();
+});
+document.addEventListener("input",e=>{if(e.target.id==="q"){query=e.target.value;shown=40;results()}});
+$("#faction").value=faction;
+$("#faction").onchange=e=>{faction=e.target.value;save("gs.faction",faction);items=[];byKey=new Map;render();refresh()};
+if(load("gs.light",false))document.documentElement.classList.add("light");
+$("#theme").onclick=()=>save("gs.light",document.documentElement.classList.toggle("light"));
+render();refresh();
+const tick=()=>{if(!document.hidden&&!open&&tab!=="search"&&tab!=="lists")refresh();else status()};
+setInterval(tick,6e5);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){status();if(Date.now()/1000-updated>600)refresh()}});
+</script>
+</body>
+</html>
